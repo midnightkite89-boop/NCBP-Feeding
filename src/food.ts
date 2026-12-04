@@ -151,7 +151,40 @@ export function sumFeeds(feeds: { amount: string | null; food_type: string | nul
     }
     for (const i of items) totals.set(i.food, (totals.get(i.food) ?? 0) + i.qty);
   }
-  return [...[...totals].map(([food, qty]) => feedLabel(formatQty(qty), food)), ...other].join(', ');
+  return [...[...totals].map(([food, qty]) => feedLabel(formatQty(qty), food)), ...other.filter(Boolean)].join(', ');
+}
+
+/** Several feeds added up as foods, e.g. three birds on 11 Chick → [{ Chick, 33 }]; null if any is free text. */
+export function totalItems(feeds: { amount: string | null; food_type: string | null }[]): FeedItem[] | null {
+  const totals = new Map<string, number>();
+  for (const f of feeds) {
+    const items = splitFeedItems(f.amount, f.food_type);
+    if (!items || items.some((i) => !i.food)) return null;
+    for (const i of items) totals.set(i.food, (totals.get(i.food) ?? 0) + i.qty);
+  }
+  return totals.size ? [...totals].map(([food, qty]) => ({ food, qty })) : null;
+}
+
+/**
+ * An aviary's food shared between `n` birds in half steps, e.g. 4 Rat for 8 kites → ½ Rat each.
+ * Any odd halves go one each to the next birds in turn (so one bird doesn't get every extra).
+ * A bird can end up with none of a food when there are fewer halves than birds.
+ */
+export function shareItems(items: FeedItem[], n: number): FeedItem[][] {
+  const shares: FeedItem[][] = Array.from({ length: n }, () => []);
+  let start = 0;
+  for (const it of items) {
+    if (!it.food.trim()) continue;
+    const halves = Math.max(1, Math.round(it.qty / QTY_STEP));
+    const each = Math.floor(halves / n);
+    const extra = halves % n;
+    for (let i = 0; i < n; i++) {
+      const h = each + ((i - start + n) % n < extra ? 1 : 0);
+      if (h > 0) shares[i].push({ food: it.food.trim(), qty: h * QTY_STEP });
+    }
+    start = (start + extra) % n;
+  }
+  return shares;
 }
 
 /**

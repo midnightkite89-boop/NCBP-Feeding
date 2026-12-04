@@ -1,5 +1,6 @@
 // Checks food names and half-step quantities. Usage: node scripts/test-food.ts
-import { feedLabel, formatQty, isMenuFood, joinFeedItems, joinFood, splitFeedItems, normaliseFood, nudgeAmount, parseQty, splitFood } from '../src/food.ts';
+import { feedLabel, formatQty, isMenuFood, joinFeedItems, joinFood, splitFeedItems, normaliseFood, nudgeAmount, parseQty, splitFood, shareItems, sumFeeds, totalItems } from '../src/food.ts';
+import { isRetryable } from '../src/sync.ts';
 
 let fails = 0;
 const eq = (name: string, got: unknown, want: unknown) => {
@@ -56,6 +57,26 @@ eq('cuts with + stay one food', splitFeedItems('1', 'Rabbit saddle + head'), [{ 
 eq('half first', splitFeedItems('½ Quail, 1 Chick', null), [{ food: 'Quail', qty: 0.5 }, { food: 'Chick', qty: 1 }]);
 eq('free text is null', splitFeedItems('half leg', 'Rabbit'), null);
 eq('mixed amount can not be nudged', nudgeAmount('1 Rabbit front leg, 2 Chick', null, 1), null);
+
+// Shared aviaries: the aviary's food is a total, shared between the birds on FED
+eq('4 Rat for 8 kites: ½ each', shareItems([{ food: 'Rat', qty: 4 }], 8), Array(8).fill([{ food: 'Rat', qty: 0.5 }]));
+eq('33 Chick for 3', shareItems([{ food: 'Chick', qty: 33 }], 3), Array(3).fill([{ food: 'Chick', qty: 11 }]));
+const odd = shareItems([{ food: 'Rat', qty: 2 }, { food: 'Chick', qty: 1 }], 3);
+eq('odd halves go round in turn', odd, [[{ food: 'Rat', qty: 1 }], [{ food: 'Rat', qty: 0.5 }, { food: 'Chick', qty: 0.5 }], [{ food: 'Rat', qty: 0.5 }, { food: 'Chick', qty: 0.5 }]]);
+const total = (shares: { food: string; qty: number }[][]) => sumFeeds(shares.filter((x) => x.length).map((x) => joinFeedItems(x)));
+eq('shares add back up', total(odd), '2 Rat, 1 Chick');
+const few = shareItems([{ food: 'Rat', qty: 1 }], 3);
+eq('fewer halves than birds: one gets none', few.map((x) => x.length), [1, 1, 0]);
+eq('aviary total', totalItems([{ amount: '11', food_type: 'Chick' }, { amount: '1 Mackerel, 2 Chick', food_type: null }]), [{ food: 'Chick', qty: 13 }, { food: 'Mackerel', qty: 1 }]);
+eq('free text has no total', totalItems([{ amount: 'half leg', food_type: 'Rabbit' }]), null);
+eq('empty feeds skipped in sums', sumFeeds([{ amount: '1', food_type: 'Rat' }, { amount: null, food_type: null }]), '1 Rat');
+
+// Sending saved changes: sign-in and signal problems are retried, never thrown away
+eq('no signal: retry', isRetryable({ code: '23514', message: 'x' }, false), true);
+eq('failed fetch: retry', isRetryable({ code: '', message: 'TypeError: Load failed' }, true), true);
+eq('sent without sign-in (RLS): retry', isRetryable({ code: '42501', message: 'new row violates row-level security policy' }, true), true);
+eq('expired sign-in: retry', isRetryable({ code: 'PGRST303', message: 'JWT expired' }, true), true);
+eq('a real rejection: not retried', isRetryable({ code: '23514', message: 'violates check constraint' }, true), false);
 
 console.log(fails ? `\n${fails} FAILED` : '\nAll checks passed');
 process.exit(fails ? 1 : 0);

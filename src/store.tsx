@@ -93,8 +93,12 @@ type Op =
   | { kind: 'dose_void'; id: string }
   | { kind: 'ferret_void'; id: string };
 
+import { isRetryable } from './sync';
+
 const QUEUE_KEY = 'smj-queue';
 const SNAPSHOT_KEY = 'smj-snapshot';
+/** Changes the server turned down, kept on the phone (never thrown away) until they can be sent */
+const HELD_KEY = 'smj-held';
 const ACTING_KEY = 'smj-acting-as';
 /** Who's using a shared device: a staff member (id) or a volunteer (typed name) */
 export interface Acting {
@@ -120,13 +124,6 @@ function writeJson(key: string, value: unknown) {
   }
 }
 
-/** Network problems and expired sessions are worth retrying; anything else is a real rejection. */
-function isRetryable(error: PostgrestError | null): boolean {
-  if (!error) return false;
-  if (!navigator.onLine) return true;
-  if (!error.code) return true;
-  return error.code.startsWith('PGRST3');
-}
 
 // ---------------------------------------------------------------------------
 
@@ -171,6 +168,9 @@ interface Store {
   loading: boolean;
   online: boolean;
   pendingCount: number;
+  /** Changes the server turned down, kept on this phone to send again */
+  heldCount: number;
+  retryHeld: () => void;
   syncError: string | null;
   profiles: Profile[];
   aviaries: Aviary[];
@@ -264,6 +264,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   const queueRef = useRef<Op[]>(readJson<Op[]>(QUEUE_KEY, []));
   const [queue, setQueueState] = useState<Op[]>(queueRef.current);
   const inFlight = useRef<Op | null>(null);
+  const heldRef = useRef<Op[]>(readJson<Op[]>(HELD_KEY, []));
+  const [held, setHeldState] = useState<Op[]>(heldRef.current);
   const [syncError, setSyncError] = useState<string | null>(null);
   const [undo, setUndo] = useState<UndoAction | null>(null);
   // Shared device: who's using it. Forgotten after 2 hours idle or overnight.
@@ -287,6 +289,12 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     queueRef.current = next;
     writeJson(QUEUE_KEY, next);
     setQueueState(next);
+  }, []);
+
+  const setHeld = useCallback((next: Op[]) => {
+    heldRef.current = next;
+    writeJson(HELD_KEY, next);
+    setHeldState(next);
   }, []);
 
   // --- auth -----------------------------------------------------------------
@@ -500,6 +508,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     flushing.current = true;
     try {
       while (queueRef.current.length > 0) {
+        // Only send while properly signed in. Without this, a failed sign-in refresh (patchy
+        // signal) sends the change without the sign-in, and the server turns it down.
+        const { data: auth } = await supabase.auth.getSession();
+        const expiresAt = auth.session?.expires_at;
+        if (!auth.session || (expiresAt != null && expiresAt * 1000 < Date.now() + 10_000)) break;
         const op = queueRef.current[0];
         inFlight.current = op;
         let result: Awaited<ReturnType<typeof send>>;
@@ -510,14 +523,26 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         }
         inFlight.current = null;
         if (result === 'retry') break;
-        if (result !== 'ok') setSyncError(`A change could not be saved: ${result}`);
+        if (result !== 'ok') {
+          // Kept on the phone, not thrown away: it can be sent again from the banner
+          setHeld([...heldRef.current, op]);
+          setSyncError(`A change could not be saved: ${result}`);
+        }
         setQueue(queueRef.current.filter((o) => o !== op));
       }
     } finally {
       inFlight.current = null;
       flushing.current = false;
     }
-  }, [userId, send, setQueue]);
+  }, [userId, send, setQueue, setHeld]);
+
+  const retryHeld = useCallback(() => {
+    if (heldRef.current.length === 0) return;
+    setQueue([...queueRef.current, ...heldRef.current]);
+    setHeld([]);
+    setSyncError(null);
+    void flush();
+  }, [flush, setQueue, setHeld]);
 
   const enqueue = useCallback(
     (ops: Op[]) => {
@@ -658,13 +683,15 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       // An unsent log can simply be taken back out of the queue. Anything
       // already sent (or being sent right now) gets voided on the server.
       const unsent = queueRef.current.filter((o) => o.kind === 'log' && idSet.has(o.row.id) && o !== inFlight.current);
-      const unsentIds = new Set(unsent.map((o) => (o as { row: LogRow }).row.id));
+      const heldLogs = heldRef.current.filter((o) => o.kind === 'log' && idSet.has(o.row.id));
+      const unsentIds = new Set([...unsent, ...heldLogs].map((o) => (o as { row: LogRow }).row.id));
       const remaining = queueRef.current.filter((o) => !unsent.includes(o));
       const voids: Op[] = ids.filter((id) => !unsentIds.has(id)).map((id) => ({ kind: 'void', id }));
+      if (heldLogs.length) setHeld(heldRef.current.filter((o) => !heldLogs.includes(o)));
       setQueue([...remaining, ...voids]);
       void flush();
     },
-    [flush, setQueue],
+    [flush, setQueue, setHeld],
   );
 
   const logCare = useCallback(
@@ -786,11 +813,14 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   // --- derived views ----------------------------------------------------------
 
+  // Unsent and held-back changes both show as done on this phone
+  const pendingOps = useMemo(() => [...queue, ...held], [queue, held]);
+
   const todayLogs = useMemo(() => {
-    const voidIds = new Set(queue.filter((o) => o.kind === 'void').map((o) => (o as { id: string }).id));
+    const voidIds = new Set(pendingOps.filter((o) => o.kind === 'void').map((o) => (o as { id: string }).id));
     const byId = new Map<string, FeedLog>();
     for (const l of serverLogs) byId.set(l.id, l);
-    for (const o of queue) {
+    for (const o of pendingOps) {
       if (o.kind !== 'log' || byId.has(o.row.id)) continue;
       const log_date = londonDate(new Date(o.row.logged_at));
       byId.set(o.row.id, { ...o.row, log_date, staff_id: o.staff_id, voided_by: null, voided_at: null, pending: true });
@@ -798,7 +828,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     return [...byId.values()]
       .filter((l) => l.log_date === today && !l.voided_at && !voidIds.has(l.id))
       .sort((a, b) => a.logged_at.localeCompare(b.logged_at));
-  }, [serverLogs, queue, today]);
+  }, [serverLogs, pendingOps, today]);
 
   const leftovers = useMemo(
     () => [...earlierLeftovers.filter((l) => l.log_date < today), ...todayLogs.filter((l) => l.status === 'left')],
@@ -806,22 +836,22 @@ export function StoreProvider({ children }: { children: ReactNode }) {
   );
 
   const requests = useMemo(() => {
-    const cleared = new Set(queue.filter((o) => o.kind === 'clear').map((o) => (o as { id: string }).id));
+    const cleared = new Set(pendingOps.filter((o) => o.kind === 'clear').map((o) => (o as { id: string }).id));
     const byId = new Map<string, SpecialRequest>();
     for (const r of serverRequests) byId.set(r.id, r);
-    for (const o of queue) {
+    for (const o of pendingOps) {
       if (o.kind !== 'request' || byId.has(o.row.id)) continue;
       byId.set(o.row.id, { ...o.row, created_by: o.created_by, cleared_by: null, cleared_at: null, pending: true });
     }
     return [...byId.values()].filter((r) => !r.cleared_at && !cleared.has(r.id) && (!r.expires_on || r.expires_on >= today));
-  }, [serverRequests, queue, today]);
+  }, [serverRequests, pendingOps, today]);
 
   const careLogs = useMemo(() => {
-    const voided = new Set(queue.filter((o) => o.kind === 'care_void').map((o) => (o as { id: string }).id));
-    const resolving = new Map(queue.filter((o) => o.kind === 'resolve').map((o) => [(o as { id: string }).id, o as { action: string; by: string }]));
+    const voided = new Set(pendingOps.filter((o) => o.kind === 'care_void').map((o) => (o as { id: string }).id));
+    const resolving = new Map(pendingOps.filter((o) => o.kind === 'resolve').map((o) => [(o as { id: string }).id, o as { action: string; by: string }]));
     const byId = new Map<string, CareLog>();
     for (const l of serverCare) byId.set(l.id, l);
-    for (const o of queue) {
+    for (const o of pendingOps) {
       if (o.kind !== 'care' || byId.has(o.row.id)) continue;
       byId.set(o.row.id, {
         aviary_id: null,
@@ -848,13 +878,13 @@ export function StoreProvider({ children }: { children: ReactNode }) {
         return res && !l.resolved_at ? { ...l, resolved_at: new Date().toISOString(), resolved_by: res.by, resolution: res.action, pending: true } : l;
       })
       .sort((a, b) => a.logged_at.localeCompare(b.logged_at));
-  }, [serverCare, queue]);
+  }, [serverCare, pendingOps]);
 
   const ferretLogs = useMemo(() => {
-    const voided = new Set(queue.filter((o) => o.kind === 'ferret_void').map((o) => (o as { id: string }).id));
+    const voided = new Set(pendingOps.filter((o) => o.kind === 'ferret_void').map((o) => (o as { id: string }).id));
     const byId = new Map<string, FerretLog>();
     for (const l of serverFerret) byId.set(l.id, l);
-    for (const o of queue) {
+    for (const o of pendingOps) {
       if (o.kind !== 'ferret' || byId.has(o.row.id)) continue;
       byId.set(o.row.id, {
         food: null,
@@ -868,20 +898,20 @@ export function StoreProvider({ children }: { children: ReactNode }) {
       });
     }
     return [...byId.values()].filter((l) => !l.voided_at && !voided.has(l.id)).sort((a, b) => a.logged_at.localeCompare(b.logged_at));
-  }, [serverFerret, queue]);
+  }, [serverFerret, pendingOps]);
 
   careLogsRef.current = careLogs;
 
   const doses = useMemo(() => {
-    const voided = new Set(queue.filter((o) => o.kind === 'dose_void').map((o) => (o as { id: string }).id));
+    const voided = new Set(pendingOps.filter((o) => o.kind === 'dose_void').map((o) => (o as { id: string }).id));
     const byId = new Map<string, MedDose>();
     for (const d of serverDoses) byId.set(d.id, d);
-    for (const o of queue) {
+    for (const o of pendingOps) {
       if (o.kind !== 'dose' || byId.has(o.row.id)) continue;
       byId.set(o.row.id, { ...o.row, bird_id: o.bird_id, staff_id: o.staff_id, voided_at: null, pending: true });
     }
     return [...byId.values()].filter((d) => !d.voided_at && !voided.has(d.id)).sort((a, b) => a.logged_at.localeCompare(b.logged_at));
-  }, [serverDoses, queue]);
+  }, [serverDoses, pendingOps]);
 
   // The cleaning list needs signal: it's shared planning, not a record of work done
   const addToCleanPlan = useCallback(
@@ -960,6 +990,8 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     loading: loading && birds.length === 0,
     online,
     pendingCount: queue.length,
+    heldCount: held.length,
+    retryHeld,
     syncError,
     profiles,
     aviaries,

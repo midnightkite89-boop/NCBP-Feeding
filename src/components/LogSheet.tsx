@@ -83,7 +83,13 @@ export function LogSheet({ bird, status: birdState, onClose, initialMode = 'fed'
 
       {choosingFood && (
         <>
-          <FoodPicker value={food} onChange={setFood} />
+          <FoodPicker
+            value={food}
+            onChange={(f, switched) => {
+              setFood(f);
+              if (switched) setQty(1);
+            }}
+          />
           <QtyStepper value={qty} onChange={setQty} />
           {status === 'setfood' && <p className="muted">Sets today's food for {bird.name}. The green FED button will give this; nothing is logged as fed yet.</p>}
         </>
@@ -116,7 +122,12 @@ export function LogSheet({ bird, status: birdState, onClose, initialMode = 'fed'
       )}
       {status === 'fed' && moreDue && (
         <div className="panel more-panel">
-          <FoodPicker label="Still to give – food" value={moreFood} onChange={setMoreFood} />
+          <FoodPicker label="Still to give – food" value={moreFood}
+            onChange={(f, switched) => {
+              setMoreFood(f);
+              if (switched) setMoreQty(1);
+            }}
+          />
           <QtyStepper label="Still to give – how many" value={moreQty} onChange={setMoreQty} />
         </div>
       )}

@@ -25,7 +25,7 @@ export function GloveFeed({ value, onChange }: { value: GloveFeedValue; onChange
       </label>
       {value.on && (
         <>
-          <FoodPicker value={value.food} onChange={(food) => onChange({ ...value, food })} />
+          <FoodPicker value={value.food} onChange={(food, switched) => onChange({ ...value, food, ...(switched ? { qty: 1 } : {}) })} />
           <QtyStepper value={value.qty} onChange={(qty) => onChange({ ...value, qty })} />
           <label className="check">
             <input type="checkbox" checked={value.moreLater} onChange={(e) => onChange({ ...value, moreLater: e.target.checked })} />

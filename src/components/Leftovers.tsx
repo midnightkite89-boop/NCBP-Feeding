@@ -48,7 +48,10 @@ export function LeftoverSheet({ birds, title, onClose }: { birds: Bird[]; title?
       <p className="muted">
         What was left uneaten{shared ? ' in the aviary' : ''}? This doesn't change whether {shared ? 'the birds are' : `${first.name} is`} fed today.
       </p>
-      <FoodPicker label="Food left" value={food} onChange={setFood} />
+      <FoodPicker label="Food left" value={food} onChange={(f, switched) => {
+        setFood(f);
+        if (switched) setQty(1);
+      }} />
       <QtyStepper label="How many left" value={qty} onChange={setQty} />
       <label className="field">
         <span>Notes</span>

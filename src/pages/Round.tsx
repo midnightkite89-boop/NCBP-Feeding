@@ -2,7 +2,7 @@ import { I } from '../components/Icon';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { aviaryLabel, feedStops, routeSort } from '../aviary';
-import { AviaryFedRow, useAviaryStop } from '../components/AviaryStop';
+import { AviaryFeed, useAviaryStop } from '../components/AviaryStop';
 import { birdCheckToday, openConcerns } from '../care';
 import { ConcernSheet } from '../components/Care';
 import { FlyFeedSheet, TodayEntries } from '../components/FlyFeed';
@@ -417,8 +417,8 @@ function RoundOf({ round }: { round: number }) {
 
 /** One stop for a shared aviary: every bird in it fed with one FED, food left logged for the aviary */
 function RoundAviaryStop({ birds, onFed }: { birds: Bird[]; onFed: () => void }) {
-  const [delta, setDelta] = useState(0);
-  const stop = useAviaryStop(birds, delta);
+  const [override, setOverride] = useState<FeedItem[] | null>(null);
+  const stop = useAviaryStop(birds, override);
   const { medications, doses, today, giveDose } = useStore();
   const [leftOpen, setLeftOpen] = useState(false);
   const meds = birds.flatMap((b) =>
@@ -463,15 +463,14 @@ function RoundAviaryStop({ birds, onFed }: { birds: Bird[]; onFed: () => void })
       </div>
       <div className="round-actions">
         {needsFeeding(stop.state) ? (
-          <AviaryFedRow
+          <AviaryFeed
             stop={stop}
             birds={birds}
-            delta={delta}
-            setDelta={setDelta}
+            setOverride={setOverride}
             extra={` · all ${birds.length}`}
             onFed={() => {
               stop.feed();
-              setDelta(0);
+              setOverride(null);
               onFed();
             }}
           />

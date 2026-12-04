@@ -272,7 +272,13 @@ function WeighPanel({
       </label>
       {setFood && (
         <div className="panel">
-          <FoodPicker value={food} onChange={setFoodName} />
+          <FoodPicker
+            value={food}
+            onChange={(f, switched) => {
+              setFoodName(f);
+              if (switched) setQty(1);
+            }}
+          />
           <QtyStepper value={qty} onChange={setQty} />
           <p className="muted">This becomes the green FED button for {bird.name} today.</p>
         </div>

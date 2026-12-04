@@ -2,26 +2,29 @@ import { I } from './Icon';
 import { useState } from 'react';
 import { aviaryLabel } from '../aviary';
 import { has } from '../centre';
-import { spreadChange, sumFeeds } from '../food';
+import { QTY_MIN, feedLabel, joinFeedItems, shareItems, spreadChange, sumFeeds, totalItems, type FeedItem } from '../food';
 import { leftoverTrend } from '../leftovers';
 import { birdStatus, needsFeeding, quickFeedEntry, type BirdState } from '../status';
 import { useStore } from '../store';
 import { formatTime } from '../time';
 import type { Bird } from '../types';
 import { BirdRow } from './BirdCard';
+import { FeedItemsEditor } from './FoodPicker';
 import { LeftoverLine, LeftoverSheet } from './Leftovers';
 
-/** A shared aviary's feed today: who still needs feeding, the total, and one FED for all of them. */
-export function useAviaryStop(birds: Bird[], delta = 0) {
+/**
+ * A shared aviary's feed today: who still needs feeding, the total, and one FED for all of them.
+ * `override` is the aviary's food as changed on the stop (totals, e.g. 4 Rat); null = everyone's usual.
+ */
+export function useAviaryStop(birds: Bird[], override: FeedItem[] | null = null) {
   const { todayLogs, today, aviaries, logFeeds, leftovers } = useStore();
   const aviary = aviaries.find((a) => a.id === birds[0].aviary_id);
   const title = aviary ? aviaryLabel(aviary) : birds[0].name;
   const statuses = birds.map((b) => ({ bird: b, status: birdStatus(b, todayLogs.filter((l) => l.bird_id === b.id), today) }));
   const toFeed = statuses.filter((s) => needsFeeding(s.status.state));
   const usualEntries = toFeed.map((s) => quickFeedEntry(s.bird, s.status));
-  // − / + changes the aviary's total, a bird at a time
-  const changed = delta !== 0 ? spreadChange(usualEntries, delta) : null;
-  const entries = changed ?? usualEntries;
+  const usualItems = totalItems(usualEntries);
+  const entries = override && usualEntries.length ? aviaryEntries(usualEntries, usualItems, override) : usualEntries;
   const total = sumFeeds(entries);
   const usualTotal = sumFeeds(usualEntries);
   let state: BirdState;
@@ -33,19 +36,46 @@ export function useAviaryStop(birds: Bird[], delta = 0) {
     .sort((a, b) => a!.logged_at.localeCompare(b!.logged_at))
     .at(-1);
   const leavingFood = has('leftovers') && leftoverTrend(birds.map((b) => b.id), leftovers, today).flagged;
+  // "½ Rat each" when every bird gets the same
+  const first = entries[0];
+  const each =
+    entries.length > 1 && first?.amount && entries.every((e) => e.amount === first.amount && e.food_type === first.food_type)
+      ? feedLabel(first.amount, first.food_type)
+      : null;
   return {
     title,
     state,
     total,
     usualTotal,
-    nudged: !!changed,
-    canMore: spreadChange(usualEntries, delta + 1) != null,
-    canLess: spreadChange(usualEntries, delta - 1) != null,
+    nudged: override != null && total !== usualTotal,
+    each,
+    /** The aviary's food as totals, for the food buttons and − / +; null if the usual is free text */
+    items: override ?? usualItems,
     toFeed: toFeed.map((s) => s.bird),
     lastFed,
     leavingFood,
     feed: () => logFeeds(entries, `${title} fed – ${total}`, { alsoCheck: true }),
   };
+}
+
+/** Each bird's feed for an aviary total: the same food just more or less keeps each bird's usual, otherwise shared out evenly */
+function aviaryEntries<T extends { amount: string | null; food_type: string | null; notes: string | null }>(
+  usual: T[],
+  usualItems: FeedItem[] | null,
+  items: FeedItem[],
+): T[] {
+  const one = usualItems?.length === 1 && items.length === 1 && items[0].food === usualItems[0].food;
+  const diff = one ? items[0].qty - usualItems![0].qty : NaN;
+  const nudged = Number.isInteger(diff) ? spreadChange(usual, diff) : null;
+  if (nudged) return nudged;
+  const shares = shareItems(items, usual.length);
+  const label = sumFeeds([joinFeedItems(items)]);
+  return usual.map((e, i) =>
+    shares[i].length
+      ? { ...e, ...joinFeedItems(shares[i]) }
+      : // Fewer pieces than birds: still logged as fed, with what the aviary had
+        { ...e, food_type: null, amount: null, notes: `Shared aviary feed: ${label}` },
+  );
 }
 
 /** e.g. "3 Steller's sea eagles" or "Bruce, Azura" */
@@ -113,8 +143,8 @@ function AviaryNumber({ birds }: { birds: Bird[] }) {
 
 /** The whole aviary: total feed, FED for all, food left; each bird below for anything individual. */
 export function AviaryCard({ birds }: { birds: Bird[] }) {
-  const [delta, setDelta] = useState(0);
-  const stop = useAviaryStop(birds, delta);
+  const [override, setOverride] = useState<FeedItem[] | null>(null);
+  const stop = useAviaryStop(birds, override);
   const [leftOpen, setLeftOpen] = useState(false);
   return (
     <article className={`bird-card aviary-card state-${stop.state}`}>
@@ -125,14 +155,14 @@ export function AviaryCard({ birds }: { birds: Bird[] }) {
       {has('leftovers') && <LeftoverLine birds={birds} />}
       <div className="card-actions">
         {needsFeeding(stop.state) && (
-          <AviaryFedRow
+          <AviaryFeed
+            key={birds.map((b) => b.id).join()}
             stop={stop}
             birds={birds}
-            delta={delta}
-            setDelta={setDelta}
+            setOverride={setOverride}
             onFed={() => {
               stop.feed();
-              setDelta(0);
+              setOverride(null);
             }}
           />
         )}
@@ -155,42 +185,60 @@ export function AviaryCard({ birds }: { birds: Bird[] }) {
   );
 }
 
-/** − FED + for a whole aviary: − / + change the total by one, FED feeds everyone still to feed */
-export function AviaryFedRow({
+/**
+ * − FED + for a whole aviary, with the same food buttons as a single bird. The food and − / + are
+ * the aviary's total (e.g. 4 Rat); FED shares it between everyone still to feed (½ Rat each).
+ */
+export function AviaryFeed({
   stop,
   birds,
-  delta,
-  setDelta,
+  setOverride,
   onFed,
   extra,
 }: {
   stop: ReturnType<typeof useAviaryStop>;
   birds: Bird[];
-  delta: number;
-  setDelta: (d: number) => void;
+  setOverride: (items: FeedItem[] | null) => void;
   onFed: () => void;
   extra?: string;
 }) {
-  const showNudge = stop.canMore || stop.canLess || delta !== 0;
+  const [active, setActive] = useState(0);
+  const items = stop.items;
+  const at = items ? Math.min(active, items.length - 1) : -1;
+  const current = items?.[at];
+  const nudge = (d: 1 | -1) => {
+    if (!items || !current) return;
+    // Whole items for an aviary, with ½ as the smallest
+    const qty = d > 0 ? (current.qty < 1 ? 1 : current.qty + 1) : current.qty > 1 ? current.qty - 1 : QTY_MIN;
+    setOverride(items.map((it, i) => (i === at ? { ...it, qty } : it)));
+  };
+  const pickerItems = items ?? [{ food: '', qty: stop.toFeed.length || 1 }];
+  const several = stop.toFeed.length > 1;
   return (
-    <div className="round-fed-row">
-      {showNudge && (
-        <button className="btn btn-outline qty-nudge" onClick={() => setDelta(delta - 1)} disabled={!stop.canLess} aria-label="One less for the aviary">
-          −
+    <>
+      <div className="round-fed-row">
+        {current && (
+          <button className="btn btn-outline qty-nudge" onClick={() => nudge(-1)} disabled={current.qty <= QTY_MIN} aria-label="One less for the aviary">
+            −
+          </button>
+        )}
+        <button className={`btn btn-feed btn-xl round-fed${stop.nudged ? ' nudged' : ''}`} onClick={onFed}>
+          <span className="btn-main">FED</span>
+          <span className="btn-sub">
+            {stop.total}
+            {stop.nudged ? ` (usual ${stop.usualTotal})` : stop.toFeed.length < birds.length ? ` (${stop.toFeed.map((b) => b.name).join(', ')})` : extra ?? ''}
+          </span>
         </button>
-      )}
-      <button className={`btn btn-feed btn-xl round-fed${stop.nudged ? ' nudged' : ''}`} onClick={onFed}>
-        <span className="btn-main">FED</span>
-        <span className="btn-sub">
-          {stop.total}
-          {stop.nudged ? ` (usual ${stop.usualTotal})` : stop.toFeed.length < birds.length ? ` (${stop.toFeed.map((b) => b.name).join(', ')})` : extra ?? ''}
-        </span>
-      </button>
-      {showNudge && (
-        <button className="btn btn-outline qty-nudge" onClick={() => setDelta(delta + 1)} disabled={!stop.canMore} aria-label="One more for the aviary">
-          +
-        </button>
-      )}
-    </div>
+        {current && (
+          <button className="btn btn-outline qty-nudge" onClick={() => nudge(1)} aria-label="One more for the aviary">
+            +
+          </button>
+        )}
+      </div>
+      {several && stop.nudged && <p className="aviary-each muted">{stop.each ? `${stop.each} each` : `Shared between ${stop.toFeed.length} birds`}</p>}
+      <div className="round-food">
+        <FeedItemsEditor items={pickerItems} active={Math.max(0, at)} onActive={setActive} onChange={setOverride} showQty={false} />
+      </div>
+    </>
   );
 }

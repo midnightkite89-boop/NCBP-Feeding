@@ -1,8 +1,11 @@
 import { useState } from 'react';
 import { DEFAULT_FOOD, FOOD_PARTS, FOODS, QTY_MAX, QTY_MIN, QTY_STEP, feedLabel, formatQty, isMenuFood, joinFood, splitFood, type FeedItem } from '../food';
 
-/** Big food buttons; Rabbit and Pheasant then show their cuts; "Other" opens a box to type the food. */
-export function FoodPicker({ label = 'Food', value, onChange }: { label?: string; value: string; onChange: (food: string) => void }) {
+/**
+ * Big food buttons; Rabbit and Pheasant then show their cuts; "Other" opens a box to type the food.
+ * `switched` is true when a different food was tapped, so the amount can go back to 1.
+ */
+export function FoodPicker({ label = 'Food', value, onChange }: { label?: string; value: string; onChange: (food: string, switched?: boolean) => void }) {
   const [other, setOther] = useState(!!value && !isMenuFood(value));
   const picked = other ? null : splitFood(value);
   const cuts = picked ? FOOD_PARTS[picked.base] : undefined;
@@ -28,7 +31,7 @@ export function FoodPicker({ label = 'Food', value, onChange }: { label?: string
               className={on ? 'on' : ''}
               onClick={() => {
                 setOther(false);
-                if (picked?.base !== f) onChange(f);
+                if (picked?.base !== f) onChange(f, true);
               }}
             >
               {f}
@@ -42,7 +45,7 @@ export function FoodPicker({ label = 'Food', value, onChange }: { label?: string
           className={other ? 'on' : ''}
           onClick={() => {
             setOther(true);
-            if (isMenuFood(value)) onChange('');
+            if (isMenuFood(value)) onChange('', true);
           }}
         >
           Other
@@ -127,7 +130,7 @@ export function FeedItemsEditor({
           ))}
         </div>
       )}
-      <FoodPicker key={active} value={current.food} onChange={(food) => setCurrent({ food })} />
+      <FoodPicker key={active} value={current.food} onChange={(food, switched) => setCurrent(switched ? { food, qty: 1 } : { food })} />
       {showQty && <QtyStepper value={current.qty} onChange={(qty) => setCurrent({ qty })} />}
       <button
         type="button"

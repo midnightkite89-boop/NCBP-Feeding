@@ -17,7 +17,7 @@ const TABS: { to: string; label: string; icon: IconName; end?: boolean }[] = [
 ];
 
 export function Layout() {
-  const { online, pendingCount, syncError, dismissSyncError, undo, undoLast, dismissUndo } = useStore();
+  const { online, pendingCount, heldCount, retryHeld, syncError, dismissSyncError, undo, undoLast, dismissUndo } = useStore();
   const { pathname } = useLocation();
   const { alertCount, alerts } = useCleaning();
   // Round mode is full screen: no tab bar
@@ -41,7 +41,15 @@ export function Layout() {
         </div>
       )}
       {online && pendingCount > 0 && <div className="banner banner-sync">Waiting to send {pendingCount} change(s)… they are saved on this phone.</div>}
-      {syncError && (
+      {heldCount > 0 && (
+        <div className="banner banner-error banner-held">
+          {heldCount} change(s) didn't save yet – they are kept on this phone.{' '}
+          <button className="btn btn-sm" onClick={retryHeld}>
+            Send again
+          </button>
+        </div>
+      )}
+      {syncError && heldCount === 0 && (
         <div className="banner banner-error" onClick={dismissSyncError}>
           {syncError} (tap to dismiss)
         </div>
