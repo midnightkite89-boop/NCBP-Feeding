@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { aviaryLabel, compareAviaries } from '../aviary';
+import { NumberBox } from '../components/NumberBox';
 import { isDailySection } from '../care';
 import { WEEKDAYS } from '../time';
 import { useStore } from '../store';
@@ -56,11 +57,11 @@ export function CareAdmin() {
         <div className="field-row">
           <label className="field">
             <span>Due after (days)</span>
-            <input inputMode="numeric" value={form.clean_due_days} onChange={(e) => set('clean_due_days', Number(e.target.value) || 1)} />
+            <NumberBox min={1} value={form.clean_due_days} onChange={(n) => set('clean_due_days', n)} />
           </label>
           <label className="field">
             <span>Overdue after (days)</span>
-            <input inputMode="numeric" value={form.clean_overdue_days} onChange={(e) => set('clean_overdue_days', Number(e.target.value) || 2)} />
+            <NumberBox min={1} value={form.clean_overdue_days} onChange={(n) => set('clean_overdue_days', n)} />
           </label>
         </div>
         <label className="field">
@@ -119,11 +120,11 @@ export function CareAdmin() {
         <div className="field-row">
           <label className="field">
             <span>Check every (days)</span>
-            <input inputMode="numeric" value={form.bath_check_days} onChange={(e) => set('bath_check_days', Number(e.target.value) || 1)} />
+            <NumberBox min={1} value={form.bath_check_days} onChange={(n) => set('bath_check_days', n)} />
           </label>
           <label className="field">
             <span>Clean every (days)</span>
-            <input inputMode="numeric" value={form.bath_clean_days} onChange={(e) => set('bath_clean_days', Number(e.target.value) || 1)} />
+            <NumberBox min={1} value={form.bath_clean_days} onChange={(n) => set('bath_clean_days', n)} />
           </label>
         </div>
         <p className="muted">Aviaries without a bath can be unticked in the list at the bottom.</p>
@@ -133,7 +134,7 @@ export function CareAdmin() {
         <legend>Today's cleaning list</legend>
         <label className="field">
           <span>"Suggest" adds this many aviaries</span>
-          <input inputMode="numeric" value={form.suggest_count} onChange={(e) => set('suggest_count', Number(e.target.value) || 1)} />
+          <NumberBox min={1} value={form.suggest_count} onChange={(n) => set('suggest_count', n)} />
         </label>
         <div className="field">
           <span>Rota: sections to clean each day (optional)</span>

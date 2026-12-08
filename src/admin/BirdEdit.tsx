@@ -4,6 +4,7 @@ import { has } from '../centre';
 import { BirdPhoto } from '../components/BirdPhoto';
 import { nudgeDriveSync } from '../drive';
 import { WeightInput } from '../components/WeightInput';
+import { NumberBox } from '../components/NumberBox';
 import { FoodPicker, QtyStepper } from '../components/FoodPicker';
 import { defaultFeed } from '../status';
 import { formatQty } from '../food';
@@ -56,7 +57,8 @@ function BirdForm({ existing }: { existing: Bird | undefined }) {
   const [busy, setBusy] = useState(false);
 
   const set = <K extends keyof typeof form>(key: K, value: (typeof form)[K]) => setForm((f) => ({ ...f, [key]: value }));
-  const text = (v: string) => (v.trim() ? v.trim() : null);
+  // Kept as typed (spaces and all) while editing; tidied up on save
+  const text = (v: string) => (v === '' ? null : v);
   const [badWeight, setBadWeight] = useState({ min: false, max: false });
   const usual = defaultFeed({ ...form, id: '' } as Bird);
   const minAboveMax = form.target_weight_min != null && form.target_weight_max != null && form.target_weight_min > form.target_weight_max;
@@ -77,7 +79,22 @@ function BirdForm({ existing }: { existing: Bird | undefined }) {
       }
     }
     const left = form.left_kind && form.left_on ? { left_kind: form.left_kind, left_on: form.left_on, status: 'archived' as const } : { left_kind: null, left_on: null, left_note: null };
-    const row = { ...form, ...left, name: form.name.trim(), default_food: form.default_food?.trim() || null, photo_path };
+    const tidy = (v: string | null | undefined) => v?.trim() || null;
+    const row = {
+      ...form,
+      ...left,
+      name: form.name.trim(),
+      species: tidy(form.species),
+      default_food: tidy(form.default_food),
+      care_notes: tidy(form.care_notes),
+      scientific_name: tidy(form.scientific_name),
+      ring_microchip: tidy(form.ring_microchip),
+      zims_id: tidy(form.zims_id),
+      came_from: tidy(form.came_from),
+      ...(form.left_kind && form.left_on ? { left_note: tidy(form.left_note) } : {}),
+      ...(has('driveSync') ? { drive_folder_url: tidy(form.drive_folder_url) } : {}),
+      photo_path,
+    };
     if (photo) nudgeDriveSync();
     const res = isNew ? await supabase.from('birds').insert({ id: birdId, ...row }) : await supabase.from('birds').update(row).eq('id', birdId);
     setBusy(false);
@@ -141,7 +158,7 @@ function BirdForm({ existing }: { existing: Bird | undefined }) {
         <QtyStepper label="Usual amount" value={usual.qty} onChange={(n) => set('default_portion', formatQty(n))} />
         <label className="field">
           <span>Feeds per day</span>
-          <input type="number" min={1} max={6} value={form.feeds_per_day} onChange={(e) => set('feeds_per_day', Math.max(1, Math.min(6, Number(e.target.value) || 1)))} />
+          <NumberBox min={1} max={6} value={form.feeds_per_day} onChange={(n) => set('feeds_per_day', n)} />
         </label>
         <div className="field">
           <span>Fast days</span>
