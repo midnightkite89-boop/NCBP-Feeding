@@ -7,6 +7,7 @@ import { BirdCard } from '../components/BirdCard';
 import { TargetHistory, TargetsSheet } from '../components/TargetsSheet';
 import { EditLogSheet } from '../components/FlyFeed';
 import { useStore } from '../store';
+import { fetchCached, peekCache } from '../cache';
 import { supabase } from '../supabase';
 import { defaultFeedLabel, targetRange } from '../status';
 import { aviaryLabel } from '../aviary';
@@ -41,14 +42,14 @@ export function BirdPage() {
 
   useEffect(() => {
     if (!id) return;
-    supabase
-      .from('feed_logs')
-      .select('*')
-      .eq('bird_id', id)
-      .is('voided_at', null)
-      .order('logged_at', { ascending: false })
-      .limit(30)
-      .then(({ data }) => setHistory((data as FeedLog[]) ?? []));
+    // The last copy is kept on the phone for when there's no signal: shown at once, then refreshed
+    const copy = peekCache<FeedLog[]>(`bird-history:${id}`, id);
+    if (copy) setHistory(copy);
+    void fetchCached<FeedLog[]>(`bird-history:${id}`, id, () =>
+      supabase.from('feed_logs').select('*').eq('bird_id', id).is('voided_at', null).order('logged_at', { ascending: false }).limit(30),
+    ).then(({ data }) => {
+      if (data) setHistory(data);
+    });
     // Reload when today's logs change so history stays current
   }, [id, todayLogs]);
 

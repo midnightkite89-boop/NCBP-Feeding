@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { readCache, writeCache } from './cache';
+import { ROW_SAVED, useStore } from './store';
 import { supabase } from './supabase';
 import { addDays } from './time';
 import type { Bird, BirdCheckup, CareSettings } from './types';
@@ -65,18 +67,35 @@ export function copedLabel(c: Pick<BirdCheckup, 'coped_beak' | 'coped_talons'>):
   return '';
 }
 
-/** All checks (they're few: about two a year per bird). Needs a signal; refetch after saving. */
+/**
+ * All checks (they're few: about two a year per bird). The last copy is kept on the phone for no
+ * signal, and checks saved with no signal show straight away (marked as waiting to send).
+ */
 export function useCheckups() {
-  const [checkups, setCheckups] = useState<BirdCheckup[] | null>(null);
+  const { pendingRows } = useStore();
+  const [server, setServer] = useState<BirdCheckup[] | null>(() => readCache<BirdCheckup[]>('checkups'));
   const [error, setError] = useState<string | null>(null);
   const reload = useCallback(async () => {
     const { data, error } = await supabase.from('bird_checkups').select('*').is('voided_at', null).order('checked_on');
-    if (error) setError('Health checks need a signal to load.');
-    else setError(null);
-    setCheckups((data as BirdCheckup[]) ?? []);
+    if (error || !data) {
+      setError('No signal: showing the health checks last seen on this phone.');
+      setServer((s) => s ?? []);
+      return;
+    }
+    setError(null);
+    setServer(data as BirdCheckup[]);
+    writeCache('checkups', data);
   }, []);
   useEffect(() => {
     void reload();
+    const onSaved = (e: Event) => (e as CustomEvent).detail === 'bird_checkups' && void reload();
+    window.addEventListener(ROW_SAVED, onSaved);
+    return () => window.removeEventListener(ROW_SAVED, onSaved);
   }, [reload]);
+  const checkups = useMemo(() => {
+    if (!server) return null;
+    const waiting = pendingRows<BirdCheckup>('bird_checkups').filter((p) => !server.some((c) => c.id === p.id));
+    return [...server, ...waiting].sort((a, b) => a.checked_on.localeCompare(b.checked_on));
+  }, [server, pendingRows]);
   return { checkups, error, reload };
 }

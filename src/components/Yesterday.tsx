@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { sumFeeds } from '../food';
 import { useStore } from '../store';
+import { fetchCached, peekCache } from '../cache';
 import { supabase } from '../supabase';
 import { addDays } from '../time';
 import type { Bird, FeedLog } from '../types';
@@ -11,11 +12,13 @@ let pending: Promise<FeedLog[]> | null = null;
 
 function loadYesterday(date: string): Promise<FeedLog[]> {
   if (cache?.date === date) return Promise.resolve(cache.logs);
-  pending ??= Promise.resolve(
+  pending ??= fetchCached<FeedLog[]>('yesterday', date, () =>
     supabase.from('feed_logs').select('bird_id, status, food_type, amount, notes').eq('log_date', date).in('status', ['fed', 'left', 'fasting']).is('voided_at', null),
   ).then(({ data }) => {
-    cache = { date, logs: (data as FeedLog[]) ?? [] };
     pending = null;
+    // No signal and no copy: try again next time rather than remembering "nothing"
+    if (!data) return [];
+    cache = { date, logs: data };
     return cache.logs;
   });
   return pending;
@@ -25,7 +28,7 @@ function loadYesterday(date: string): Promise<FeedLog[]> {
 export function YesterdayLine({ birds }: { birds: Bird[] }) {
   const { today } = useStore();
   const date = addDays(today, -1);
-  const [logs, setLogs] = useState<FeedLog[] | null>(cache?.date === date ? cache.logs : null);
+  const [logs, setLogs] = useState<FeedLog[] | null>(cache?.date === date ? cache.logs : peekCache<FeedLog[]>('yesterday', date));
   useEffect(() => {
     let live = true;
     loadYesterday(date).then((l) => live && setLogs(l)).catch(() => undefined);

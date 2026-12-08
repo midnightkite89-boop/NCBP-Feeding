@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { aviaryLabel, compareAviaries } from '../aviary';
 import { Sheet } from '../components/Sheet';
-import { useStore } from '../store';
+import { ROW_SAVED, useStore } from '../store';
+import { readCache, writeCache } from '../cache';
 import { supabase } from '../supabase';
 import { formatDay } from '../time';
 import type { Aviary, BreedingKind, BreedingLog } from '../types';
@@ -22,8 +23,8 @@ const kindLabel = (k: BreedingKind) => KINDS.find((x) => x.kind === k)?.label ??
  * Admins choose which aviaries are breeding at the bottom.
  */
 export function Breeding() {
-  const { aviaries, birds, isAdmin, refresh, logName } = useStore();
-  const [logs, setLogs] = useState<BreedingLog[] | null>(null);
+  const { aviaries, birds, isAdmin, refresh, logName, pendingRows, dropRow } = useStore();
+  const [server, setServer] = useState<BreedingLog[] | null>(() => readCache<BreedingLog[]>('breeding'));
   const [error, setError] = useState<string | null>(null);
   const [logging, setLogging] = useState<{ aviary: Aviary; kind: BreedingKind } | null>(null);
   // After logging a hatching: offer to add the chicks as birds (so they count as born on the stock list)
@@ -32,12 +33,27 @@ export function Breeding() {
 
   const load = useCallback(async () => {
     const { data, error } = await supabase.from('breeding_logs').select('*').is('voided_at', null).gte('log_date', `${year}-01-01`).order('logged_at');
-    setError(error ? 'Breeding records need a signal to load.' : null);
-    setLogs((data as BreedingLog[]) ?? []);
+    if (error || !data) {
+      setError('No signal: showing the breeding records last seen on this phone.');
+      setServer((s) => s ?? []);
+      return;
+    }
+    setError(null);
+    setServer(data as BreedingLog[]);
+    writeCache('breeding', data);
   }, [year]);
   useEffect(() => {
     void load();
+    const onSaved = (e: Event) => (e as CustomEvent).detail === 'breeding_logs' && void load();
+    window.addEventListener(ROW_SAVED, onSaved);
+    return () => window.removeEventListener(ROW_SAVED, onSaved);
   }, [load]);
+  // Entries saved with no signal show straight away
+  const logs = useMemo(() => {
+    if (!server) return null;
+    const waiting = pendingRows<BreedingLog>('breeding_logs').filter((p) => !server.some((l) => l.id === p.id));
+    return [...server, ...waiting];
+  }, [server, pendingRows]);
 
   const breeding = useMemo(() => aviaries.filter((a) => a.breeding && !a.archived).sort(compareAviaries), [aviaries]);
   const birdsIn = (a: Aviary) => birds.filter((b) => b.status === 'active' && b.aviary_id === a.id);
@@ -45,7 +61,10 @@ export function Breeding() {
 
   async function remove(l: BreedingLog) {
     if (!window.confirm(`Remove this ${kindLabel(l.kind).toLowerCase()} entry? It's kept on record as removed by you.`)) return;
-    await supabase.rpc('void_breeding_log', { log_id: l.id });
+    // Not sent yet: just take it back off the phone
+    if (dropRow(l.id)) return;
+    const { error } = await supabase.rpc('void_breeding_log', { log_id: l.id });
+    if (error) return window.alert("Couldn't remove it – removing needs a signal.");
     await load();
   }
 
@@ -146,7 +165,6 @@ export function Breeding() {
           onSaved={async (count) => {
             if (logging.kind === 'hatched' && isAdmin) setHatched({ aviary: logging.aviary, count, date: new Date().toISOString().slice(0, 10) });
             setLogging(null);
-            await load();
           }}
         />
       )}
@@ -160,12 +178,18 @@ function LogSheet({ aviary, kind, onClose, onSaved }: { aviary: Aviary; kind: Br
   const [notes, setNotes] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const { saveRow } = useStore();
   async function save() {
     if (kind === 'note' && !notes.trim()) return setError('Write the note first.');
     setBusy(true);
-    const { error } = await supabase.from('breeding_logs').insert({ aviary_id: aviary.id, kind, count: k.counted ? count : null, notes: notes.trim() || null });
+    // Saved on the phone and sent when there's signal
+    try {
+      await saveRow('breeding_logs', { aviary_id: aviary.id, kind, count: k.counted ? count : null, notes: notes.trim() || null, logged_at: new Date().toISOString() });
+    } catch (e) {
+      setBusy(false);
+      return setError(`Couldn't save: ${e instanceof Error ? e.message : String(e)}`);
+    }
     setBusy(false);
-    if (error) return setError("Couldn't save – no signal? Try again in a moment.");
     onSaved(count);
   }
   return (

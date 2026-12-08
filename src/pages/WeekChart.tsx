@@ -2,6 +2,7 @@ import { CENTRE } from '../centre';
 import { useEffect, useMemo, useState } from 'react';
 import { aviaryLabel, routeSort } from '../aviary';
 import { useStore } from '../store';
+import { fetchCached, peekCache } from '../cache';
 import { supabase } from '../supabase';
 import { addDays, formatDay, isoWeekday } from '../time';
 import type { Bird, FeedLog } from '../types';
@@ -37,19 +38,21 @@ export function WeekChart() {
   const sunday = days[6];
 
   useEffect(() => {
-    setLogs(null);
+    // Show the kept copy straight away; the fresh one replaces it when it arrives
+    setLogs(peekCache<FeedLog[]>('week-chart', monday));
     setError(null);
-    supabase
-      .from('feed_logs')
-      .select('bird_id, log_date, logged_at, status, food_type, amount, weight_g')
-      .is('voided_at', null)
-      .gte('log_date', monday)
-      .lte('log_date', sunday)
-      .order('logged_at')
-      .then(({ data, error }) => {
-        if (error) setError('The weekly chart needs a signal to load.');
-        setLogs((data as FeedLog[]) ?? []);
-      });
+    void fetchCached<FeedLog[]>('week-chart', monday, () =>
+      supabase
+        .from('feed_logs')
+        .select('bird_id, log_date, logged_at, status, food_type, amount, weight_g')
+        .is('voided_at', null)
+        .gte('log_date', monday)
+        .lte('log_date', sunday)
+        .order('logged_at'),
+    ).then(({ data, stale }) => {
+      if (stale) setError(data ? 'No signal: showing the copy last loaded on this phone.' : 'The weekly chart needs a signal to load.');
+      setLogs(data ?? []);
+    });
   }, [monday, sunday]);
 
   // Landscape paper while this page is open

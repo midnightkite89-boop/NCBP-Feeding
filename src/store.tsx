@@ -91,9 +91,18 @@ type Op =
   | { kind: 'ferret'; row: FerretRow; staff_id: string }
   | { kind: 'dose'; row: DoseRow; staff_id: string; bird_id: string }
   | { kind: 'dose_void'; id: string }
-  | { kind: 'ferret_void'; id: string };
+  | { kind: 'ferret_void'; id: string }
+  // A record for one of the barn-side tables, with any photos waiting in photoStore
+  | { kind: 'row'; table: RowTable; row: { id: string } & Record<string, unknown>; staff_id: string; photos?: string[] };
+
+/** Tables saved on the phone first and sent when there's signal (besides feeds and care) */
+export type RowTable = 'bird_checkups' | 'breeding_logs' | 'health_issues' | 'health_entries';
+/** Fired on window when a queued record reaches the server (detail = table), so pages can reload */
+export const ROW_SAVED = 'smj-row-saved';
+const PHOTO_BUCKET = 'health-photos';
 
 import { isRetryable } from './sync';
+import { deletePhoto, getPhoto, putPhoto } from './photoStore';
 
 const QUEUE_KEY = 'smj-queue';
 const SNAPSHOT_KEY = 'smj-snapshot';
@@ -201,6 +210,10 @@ interface Store {
   giveDose: (med: Medication, label: string) => void;
   voidDose: (id: string) => void;
   refreshHealth: () => Promise<void>;
+  /** Records saved on this phone but not sent yet (shown as if saved) */
+  pendingRows: <T>(table: RowTable) => T[];
+  saveRow: (table: RowTable, row: Record<string, unknown>, photos?: { path: string; blob: Blob }[]) => Promise<string>;
+  dropRow: (id: string) => boolean;
   photoUrls: Record<string, string>;
   undo: UndoAction | null;
   staffName: (id: string | null) => string;
@@ -490,6 +503,23 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     } else if (op.kind === 'dose_void') {
       error = (await supabase.rpc('void_health_row', { p_table: 'med_doses', p_id: op.id })).error;
       if (!error) setServerDoses((prev) => prev.map((d) => (d.id === op.id ? { ...d, voided_at: new Date().toISOString() } : d)));
+    } else if (op.kind === 'row') {
+      // Photos first (a retry skips any already sent), then the record that lists them
+      for (const path of op.photos ?? []) {
+        const blob = await getPhoto(path);
+        if (!blob) continue;
+        const up = await supabase.storage.from(PHOTO_BUCKET).upload(path, blob, { contentType: 'image/jpeg' });
+        if (up.error && !/exist|duplicate/i.test(up.error.message)) {
+          const m = up.error.message;
+          return isRetryable({ code: /security|jwt|unauthori|token/i.test(m) ? '42501' : 'STORAGE', message: m }) ? 'retry' : `Photo upload failed: ${m}`;
+        }
+      }
+      error = (await supabase.from(op.table).insert(op.row)).error;
+      if (!error || error.code === '23505') {
+        for (const path of op.photos ?? []) await deletePhoto(path);
+        if (op.table === 'health_issues' || op.table === 'health_entries') void fetchHealth();
+        window.dispatchEvent(new CustomEvent(ROW_SAVED, { detail: op.table }));
+      }
     } else if (op.kind === 'ferret_void') {
       error = (await supabase.rpc('void_ferret_log', { log_id: op.id })).error;
       if (!error) setServerFerret((prev) => prev.map((l) => (l.id === op.id ? { ...l, voided_at: new Date().toISOString() } : l)));
@@ -501,7 +531,7 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     if (!error || error.code === '23505') return 'ok'; // 23505 = already saved on an earlier attempt
     if (isRetryable(error)) return 'retry';
     return error.message;
-  }, []);
+  }, [fetchHealth]);
 
   const flush = useCallback(async () => {
     if (flushing.current || !userId) return;
@@ -677,6 +707,32 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     [userId, enqueue],
   );
 
+  /** Saves a barn-side record (health check, breeding, health note) on the phone, then sends it */
+  const saveRow = useCallback(
+    async (table: RowTable, row: Record<string, unknown>, photos: { path: string; blob: Blob }[] = []) => {
+      if (!userId) throw new Error('Not signed in');
+      for (const p of photos) await putPhoto(p.path, p.blob);
+      const id = (row.id as string | undefined) ?? crypto.randomUUID();
+      enqueue([{ kind: 'row', table, staff_id: userId, row: { ...row, id }, photos: photos.map((p) => p.path) }]);
+      return id;
+    },
+    [userId, enqueue],
+  );
+
+  /** Takes back a record that hasn't been sent yet; false if it's already on the server */
+  const dropRow = useCallback(
+    (id: string) => {
+      const match = (o: Op) => o.kind === 'row' && o.row.id === id && o !== inFlight.current;
+      const op = [...queueRef.current, ...heldRef.current].find(match);
+      if (!op) return false;
+      setQueue(queueRef.current.filter((o) => !match(o)));
+      setHeld(heldRef.current.filter((o) => !match(o)));
+      if (op.kind === 'row') for (const path of op.photos ?? []) void deletePhoto(path);
+      return true;
+    },
+    [setQueue, setHeld],
+  );
+
   const voidLogs = useCallback(
     (ids: string[]) => {
       const idSet = new Set(ids);
@@ -815,6 +871,27 @@ export function StoreProvider({ children }: { children: ReactNode }) {
 
   // Unsent and held-back changes both show as done on this phone
   const pendingOps = useMemo(() => [...queue, ...held], [queue, held]);
+  const pendingRows = useCallback(
+    <T,>(table: RowTable): T[] =>
+      pendingOps
+        .filter((o): o is Extract<Op, { kind: 'row' }> => o.kind === 'row' && o.table === table)
+        .map((o) => {
+          const at = (o.row.logged_at as string | undefined) ?? new Date().toISOString();
+          return { voided_at: null, voided_by: null, ...o.row, staff_id: o.staff_id, logged_at: at, log_date: londonDate(new Date(at)), pending: true } as T;
+        }),
+    [pendingOps],
+  );
+  // Health issues and notes saved with no signal show straight away
+  const allHealthIssues = useMemo(() => {
+    const extra = pendingRows<HealthIssue>('health_issues')
+      .filter((i) => !healthIssues.some((h) => h.id === i.id))
+      .map((i) => ({ ...i, opened_by: (i as unknown as { staff_id: string }).staff_id, opened_at: (i as unknown as { logged_at: string }).logged_at, closed_at: null, closed_by: null, outcome: null }));
+    return [...healthIssues, ...extra];
+  }, [healthIssues, pendingRows]);
+  const allHealthEntries = useMemo(
+    () => [...healthEntries, ...pendingRows<HealthEntry>('health_entries').filter((e) => !healthEntries.some((h) => h.id === e.id))],
+    [healthEntries, pendingRows],
+  );
 
   const todayLogs = useMemo(() => {
     const voidIds = new Set(pendingOps.filter((o) => o.kind === 'void').map((o) => (o as { id: string }).id));
@@ -1007,8 +1084,11 @@ export function StoreProvider({ children }: { children: ReactNode }) {
     cleanPlan,
     addToCleanPlan,
     removeFromCleanPlan,
-    healthIssues,
-    healthEntries,
+    healthIssues: allHealthIssues,
+    healthEntries: allHealthEntries,
+    pendingRows,
+    saveRow,
+    dropRow,
     medications,
     doses,
     giveDose,

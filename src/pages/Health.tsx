@@ -3,7 +3,8 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { daysBetween } from '../care';
 import { courseDays, dosesToday, medDueOn, photoStatus, scheduleText, shrinkPhoto } from '../health';
-import { useStore } from '../store';
+import { ROW_SAVED, useStore } from '../store';
+import { getPhoto } from '../photoStore';
 import { nudgeDriveSync } from '../drive';
 import { supabase } from '../supabase';
 import { addDays, formatDay, formatTime } from '../time';
@@ -27,23 +28,37 @@ async function uploadPhotos(files: File[], folder: string): Promise<string[]> {
   return paths;
 }
 
+/** Shrinks photos and names them; they're held on the phone and uploaded with their record */
+async function preparePhotos(files: File[], folder: string): Promise<{ path: string; blob: Blob }[]> {
+  const out: { path: string; blob: Blob }[] = [];
+  for (const f of files) out.push({ path: `${folder}/${new Date().toISOString().slice(0, 10)}-${crypto.randomUUID().slice(0, 8)}.jpg`, blob: await shrinkPhoto(f) });
+  return out;
+}
+
 function usePhotoUrls(paths: string[]): Record<string, string> {
   const [urls, setUrls] = useState<Record<string, string>>({});
   const key = paths.join('|');
   useEffect(() => {
     const missing = paths.filter((p) => !urls[p]);
     if (missing.length === 0) return;
-    supabase.storage
-      .from(BUCKET)
-      .createSignedUrls(missing, 60 * 60 * 24)
-      .then(({ data }) => {
-        if (!data) return;
-        setUrls((prev) => {
-          const next = { ...prev };
-          for (const d of data) if (d.path && d.signedUrl) next[d.path] = d.signedUrl;
-          return next;
-        });
-      });
+    let cancelled = false;
+    void (async () => {
+      const found: Record<string, string> = {};
+      // Photos still waiting to upload are shown from the phone
+      for (const p of missing) {
+        const blob = await getPhoto(p);
+        if (blob) found[p] = URL.createObjectURL(blob);
+      }
+      const rest = missing.filter((p) => !found[p]);
+      if (rest.length) {
+        const { data } = await supabase.storage.from(BUCKET).createSignedUrls(rest, 60 * 60 * 24);
+        for (const d of data ?? []) if (d.path && d.signedUrl) found[d.path] = d.signedUrl;
+      }
+      if (!cancelled && Object.keys(found).length) setUrls((prev) => ({ ...prev, ...found }));
+    })();
+    return () => {
+      cancelled = true;
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key]);
   return urls;
@@ -290,7 +305,7 @@ function PastIssues() {
 export function NewIssue() {
   const navigate = useNavigate();
   const [params] = useSearchParams();
-  const { refreshHealth, today, actingFields } = useStore();
+  const { today, actingFields, saveRow } = useStore();
   const [birdId, setBirdId] = useState(params.get('bird') ?? '');
   const [title, setTitle] = useState('');
   const [started, setStarted] = useState(today);
@@ -303,25 +318,21 @@ export function NewIssue() {
   async function save() {
     if (!birdId) return setError('Choose the bird.');
     if (!title.trim()) return setError('Say what the issue is, e.g. "Cut on right ear".');
-    if (!navigator.onLine) return setError(needSignal);
     setBusy(true);
     setError(null);
     try {
-      const { data, error: e } = await supabase
-        .from('health_issues')
-        .insert({ bird_id: birdId, title: title.trim(), started_on: started, photo_every_days: every || null })
-        .select()
-        .single();
-      if (e) throw new Error(e.message);
-      const issue = data as HealthIssue;
-      if (files.length || notes.trim()) {
-        const photo_paths = await uploadPhotos(files, `${birdId}/${issue.id}`);
-        const { error: e2 } = await supabase.from('health_entries').insert({ issue_id: issue.id, bird_id: birdId, notes: notes.trim() || null, photo_paths, ...actingFields() });
-        if (e2) throw new Error(e2.message);
-      }
+      // Saved on the phone first (with its photos) and sent when there's signal
+      const issueId = crypto.randomUUID();
+      const photos = await preparePhotos(files, `${birdId}/${issueId}`);
+      await saveRow('health_issues', { id: issueId, bird_id: birdId, title: title.trim(), started_on: started, photo_every_days: every || null });
+      if (photos.length || notes.trim())
+        await saveRow(
+          'health_entries',
+          { issue_id: issueId, bird_id: birdId, notes: notes.trim() || null, photo_paths: photos.map((p) => p.path), logged_at: new Date().toISOString(), ...actingFields() },
+          photos,
+        );
       nudgeDriveSync();
-      await refreshHealth();
-      navigate(`/health/issue/${issue.id}`, { replace: true });
+      navigate(`/health/issue/${issueId}`, { replace: true });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setBusy(false);
@@ -376,9 +387,10 @@ function PhotoReminderPicker({ value, onChange }: { value: number; onChange: (n:
 export function IssuePage() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
-  const { birds, staffName, logName, today, refreshHealth, medications, actingFields } = useStore();
-  const [issue, setIssue] = useState<HealthIssue | null>(null);
-  const [entries, setEntries] = useState<HealthEntry[]>([]);
+  const { birds, staffName, logName, today, refreshHealth, medications, actingFields, saveRow, dropRow, healthIssues, healthEntries, pendingRows } = useStore();
+  const [serverIssue, setIssue] = useState<HealthIssue | null>(null);
+  const [serverEntries, setEntries] = useState<HealthEntry[] | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [meds, setMeds] = useState<Medication[]>([]);
   const [files, setFiles] = useState<File[]>([]);
   const [notes, setNotes] = useState('');
@@ -396,18 +408,30 @@ export function IssuePage() {
       supabase.from('health_entries').select('*').eq('issue_id', id).is('voided_at', null).order('logged_at', { ascending: false }),
       supabase.from('medications').select('*').eq('issue_id', id).is('voided_at', null).order('created_at'),
     ]);
-    setIssue((i.data as HealthIssue) ?? null);
-    setEntries((e.data ?? []) as HealthEntry[]);
-    setMeds((m.data ?? []) as Medication[]);
+    // With no signal, keep what's on the phone (open issues and their updates are kept there)
+    if (!i.error) setIssue((i.data as HealthIssue) ?? null);
+    if (!e.error) setEntries((e.data ?? []) as HealthEntry[]);
+    if (!m.error) setMeds((m.data ?? []) as Medication[]);
+    setLoaded(true);
   }
   useEffect(() => {
     void load();
+    const onSaved = (ev: Event) => ['health_issues', 'health_entries'].includes((ev as CustomEvent).detail) && void load();
+    window.addEventListener(ROW_SAVED, onSaved);
+    return () => window.removeEventListener(ROW_SAVED, onSaved);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, medications]);
 
+  const issue = serverIssue ?? healthIssues.find((h) => h.id === id) ?? null;
+  const entries = useMemo(() => {
+    const base = serverEntries ?? healthEntries.filter((x) => x.issue_id === id);
+    const waiting = pendingRows<HealthEntry>('health_entries').filter((p) => p.issue_id === id && !base.some((b) => b.id === p.id));
+    return [...base, ...waiting].sort((a, b) => b.logged_at.localeCompare(a.logged_at));
+  }, [serverEntries, healthEntries, pendingRows, id]);
+
   const allPaths = entries.flatMap((e) => e.photo_paths);
   const urls = usePhotoUrls(allPaths);
-  if (!issue) return <p className="empty">Loading…</p>;
+  if (!issue) return <p className="empty">{loaded ? "This health issue isn't on this phone yet – it needs signal to load." : 'Loading…'}</p>;
   const bird = birds.find((b) => b.id === issue.bird_id);
   const withPhotos = entries.filter((e) => e.photo_paths.length > 0);
   const first = withPhotos.at(-1);
@@ -416,18 +440,20 @@ export function IssuePage() {
 
   async function addEntry() {
     if (!files.length && !notes.trim() && !action.trim()) return setError('Add a photo or a note.');
-    if (!navigator.onLine) return setError(needSignal);
     setBusy(true);
     setError(null);
     try {
-      const photo_paths = await uploadPhotos(files, `${issue!.bird_id}/${issue!.id}`);
-      const { error: e } = await supabase.from('health_entries').insert({ issue_id: issue!.id, bird_id: issue!.bird_id, notes: notes.trim() || null, action: action.trim() || null, photo_paths, ...actingFields() });
-      if (e) throw new Error(e.message);
+      // Saved on the phone with its photos, sent when there's signal
+      const photos = await preparePhotos(files, `${issue!.bird_id}/${issue!.id}`);
+      await saveRow(
+        'health_entries',
+        { issue_id: issue!.id, bird_id: issue!.bird_id, notes: notes.trim() || null, action: action.trim() || null, photo_paths: photos.map((p) => p.path), logged_at: new Date().toISOString(), ...actingFields() },
+        photos,
+      );
       nudgeDriveSync();
       setFiles([]);
       setNotes('');
       setAction('');
-      await Promise.all([load(), refreshHealth()]);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -526,6 +552,7 @@ export function IssuePage() {
                   className="btn btn-danger"
                   onClick={async () => {
                     setRemoving(null);
+                    if (dropRow(e.id)) return;
                     await rpc('void_health_row', { p_table: 'health_entries', p_id: e.id });
                   }}
                 >

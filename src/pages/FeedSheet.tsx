@@ -5,6 +5,7 @@ import { birdsLabel } from '../components/AviaryStop';
 import { CENTRE } from '../centre';
 import { sumFeeds } from '../food';
 import { useStore } from '../store';
+import { fetchCached, peekCache } from '../cache';
 import { supabase } from '../supabase';
 import { addDays, formatDay, isoWeekday } from '../time';
 import type { Bird, FeedLog } from '../types';
@@ -34,20 +35,22 @@ export function FeedSheet() {
   const days = useMemo(() => Array.from({ length: 7 }, (_, i) => addDays(monday, i)), [monday]);
 
   useEffect(() => {
-    setLogs(null);
+    // Show the kept copy straight away; the fresh one replaces it when it arrives
+    setLogs(peekCache<FeedLog[]>('feed-sheet', monday));
     setError(null);
-    supabase
-      .from('feed_logs')
-      .select('bird_id, log_date, logged_at, status, food_type, amount')
-      .in('status', ['fed', 'left', 'fasting'])
-      .is('voided_at', null)
-      .gte('log_date', monday)
-      .lte('log_date', days[6])
-      .order('logged_at')
-      .then(({ data, error }) => {
-        if (error) setError('The feed sheet needs a signal to load.');
-        setLogs((data as FeedLog[]) ?? []);
-      });
+    void fetchCached<FeedLog[]>('feed-sheet', monday, () =>
+      supabase
+        .from('feed_logs')
+        .select('bird_id, log_date, logged_at, status, food_type, amount')
+        .in('status', ['fed', 'left', 'fasting'])
+        .is('voided_at', null)
+        .gte('log_date', monday)
+        .lte('log_date', days[6])
+        .order('logged_at'),
+    ).then(({ data, stale }) => {
+      if (stale) setError(data ? 'No signal: showing the copy last loaded on this phone.' : 'The feed sheet needs a signal to load.');
+      setLogs(data ?? []);
+    });
   }, [monday, days]);
 
   useEffect(() => {

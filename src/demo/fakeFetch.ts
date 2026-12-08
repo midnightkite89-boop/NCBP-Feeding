@@ -222,6 +222,11 @@ export async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): P
   const url = new URL(req.url);
   if (!url.href.startsWith(DEMO_URL)) return fetch(input, init);
   const path = url.pathname;
+  // Photo uploads are accepted but not kept in demo mode (checked before the body is read as JSON)
+  if (path.startsWith('/storage/v1/object/') && req.method === 'POST' && !path.includes('/sign/')) {
+    if (localStorage.getItem('demo-offline') === '1') throw new TypeError('Failed to fetch');
+    return json({ Key: path });
+  }
   const body = req.method === 'GET' || req.method === 'HEAD' ? null : await req.text();
   const data = body ? JSON.parse(body) : null;
 
@@ -231,6 +236,8 @@ export async function fakeFetch(input: RequestInfo | URL, init?: RequestInit): P
     if (path.endsWith('/logout')) return new Response(null, { status: 204 });
     return json({ access_token: s.access_token, token_type: 'bearer', expires_in: 31536000, expires_at: s.exp, refresh_token: 'demo', user: s.user });
   }
+  // localStorage demo-offline = '1' acts like no signal (for testing the offline queue)
+  if (localStorage.getItem('demo-offline') === '1') throw new TypeError('Failed to fetch');
   if (path.startsWith('/rest/v1/rpc/')) return json(rpc(path.slice('/rest/v1/rpc/'.length), data ?? {}));
   if (path.startsWith('/storage/v1/')) return json({ error: 'Photos are not stored in demo mode' }, 400);
   if (path.startsWith('/functions/v1/')) return json({});

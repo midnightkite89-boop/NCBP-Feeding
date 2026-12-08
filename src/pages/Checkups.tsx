@@ -111,11 +111,11 @@ export function checkupSummary(c: BirdCheckup, bird: Bird): string {
 
 /**
  * Record one check, laid out like NCBP's paper form: ring, condition score and weight, then a
- * tick and a note for each area. Saved straight away, so it needs a signal (the date can be set
- * if it's entered later).
+ * tick and a note for each area. Saved on the phone first, so it works with no signal (the date
+ * can also be set if it's entered later).
  */
 export function CheckupSheet({ bird, onClose, onSaved }: { bird: Bird; onClose: () => void; onSaved: () => void }) {
-  const { today } = useStore();
+  const { today, saveRow } = useStore();
   const [date, setDate] = useState(today);
   const [ring, setRing] = useState(bird.ring_microchip ?? '');
   const [withWho, setWithWho] = useState('');
@@ -139,7 +139,8 @@ export function CheckupSheet({ bird, onClose, onSaved }: { bird: Bird; onClose: 
         .filter(([, v]) => v.ok || v.note),
     );
     const note = (k: string) => (clean[k]?.note ?? '').toLowerCase();
-    const { error } = await supabase.from('bird_checkups').insert({
+    // Saved on the phone and sent when there's signal (barns often have none)
+    const error = await saveRow('bird_checkups', {
       bird_id: bird.id,
       checked_on: date,
       weight_g: weight,
@@ -151,9 +152,12 @@ export function CheckupSheet({ bird, onClose, onSaved }: { bird: Bird; onClose: 
       coped_beak: /cop|trim/.test(note('beak_out')),
       coped_talons: /cop|trim/.test(note('talons')),
       notes: notes.trim() || null,
-    });
+    }).then(
+      () => null,
+      (e: unknown) => (e instanceof Error ? e.message : String(e)),
+    );
     setBusy(false);
-    if (error) return setError("Couldn't save – no signal? Try again when you have one; you can set the date it was done.");
+    if (error) return setError(`Couldn't save: ${error}`);
     onSaved();
   }
 
@@ -246,7 +250,8 @@ export function ZimsTick({ checkup, onChanged }: { checkup: BirdCheckup; onChang
     <button
       type="button"
       className={`zims-tick${done ? ' done' : ''}`}
-      disabled={busy}
+      disabled={busy || !!(checkup as { pending?: boolean }).pending}
+      title={(checkup as { pending?: boolean }).pending ? 'Waiting to send from this phone' : undefined}
       onClick={async () => {
         setBusy(true);
         await supabase.rpc('mark_checkup_zims', { p_id: checkup.id, p_done: !done });
