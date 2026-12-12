@@ -90,6 +90,13 @@ function BirdForm({ existing }: { existing: Bird | undefined }) {
       scientific_name: tidy(form.scientific_name),
       ring_microchip: tidy(form.ring_microchip),
       zims_id: tidy(form.zims_id),
+      local_id: tidy(form.local_id),
+      microchip: tidy(form.microchip),
+      rearing: tidy(form.rearing),
+      birth_location: tidy(form.birth_location),
+      house_number: tidy(form.house_number),
+      dam: tidy(form.dam),
+      sire: tidy(form.sire),
       came_from: tidy(form.came_from),
       ...(form.left_kind && form.left_on ? { left_note: tidy(form.left_note) } : {}),
       ...(has('driveSync') ? { drive_folder_url: tidy(form.drive_folder_url) } : {}),
@@ -262,12 +269,61 @@ function BirdForm({ existing }: { existing: Bird | undefined }) {
         </label>
         <div className="field-row">
           <label className="field">
-            <span>Ring / microchip</span>
+            <span>Ring</span>
             <input value={form.ring_microchip ?? ''} onChange={(e) => set('ring_microchip', text(e.target.value))} />
           </label>
           <label className="field">
-            <span>ZIMS ID</span>
-            <input value={form.zims_id ?? ''} onChange={(e) => set('zims_id', text(e.target.value))} placeholder="Local ID or GAN" />
+            <span>Microchip</span>
+            <input value={form.microchip ?? ''} onChange={(e) => set('microchip', text(e.target.value))} inputMode="numeric" />
+          </label>
+        </div>
+        <div className="field-row">
+          <label className="field">
+            <span>ZIMS GAN</span>
+            <input value={form.zims_id ?? ''} onChange={(e) => set('zims_id', text(e.target.value))} placeholder="e.g. DRS16-00037" />
+          </label>
+          <label className="field">
+            <span>Local ID</span>
+            <input value={form.local_id ?? ''} onChange={(e) => set('local_id', text(e.target.value))} />
+          </label>
+        </div>
+        <label className="field">
+          <span>House number (regional / national ID)</span>
+          <input value={form.house_number ?? ''} onChange={(e) => set('house_number', text(e.target.value))} placeholder="e.g. 547204/01" />
+        </label>
+        <div className="field">
+          <span>Bred</span>
+          <div className="segmented" role="radiogroup" aria-label="Captive or wild bred">
+            {(
+              [
+                ['captive', 'Captive bred'],
+                ['wild', 'Wild'],
+              ] as const
+            ).map(([value, label]) => (
+              <button type="button" key={value} role="radio" aria-checked={form.birth_type === value} className={form.birth_type === value ? 'on' : ''} onClick={() => set('birth_type', form.birth_type === value ? null : value)}>
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="field-row">
+          <label className="field">
+            <span>Rearing</span>
+            <input value={form.rearing ?? ''} onChange={(e) => set('rearing', text(e.target.value))} placeholder="Parent, hand…" />
+          </label>
+          <label className="field">
+            <span>Hatched at</span>
+            <input value={form.birth_location ?? ''} onChange={(e) => set('birth_location', text(e.target.value))} />
+          </label>
+        </div>
+        <div className="field-row">
+          <label className="field">
+            <span>Dam (mother)</span>
+            <input value={form.dam ?? ''} onChange={(e) => set('dam', text(e.target.value))} />
+          </label>
+          <label className="field">
+            <span>Sire (father)</span>
+            <input value={form.sire ?? ''} onChange={(e) => set('sire', text(e.target.value))} />
           </label>
         </div>
 

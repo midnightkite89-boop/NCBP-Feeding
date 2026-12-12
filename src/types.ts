@@ -85,6 +85,15 @@ export interface Bird {
   left_note?: string | null;
   /** Local ID or GAN, to match ZIMS */
   zims_id?: string | null;
+  /** More of the ZIMS record */
+  local_id?: string | null;
+  microchip?: string | null;
+  birth_type?: 'captive' | 'wild' | null;
+  rearing?: string | null;
+  birth_location?: string | null;
+  house_number?: string | null;
+  dam?: string | null;
+  sire?: string | null;
   /** The bird's folder in the Google Drive database */
   drive_folder_url?: string | null;
   // AAL records (R1 / R2)
