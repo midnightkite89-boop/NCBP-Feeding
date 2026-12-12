@@ -31,8 +31,8 @@ export interface CheckupStatus {
   dueOn: string | null;
 }
 
-/** Birds that get hands-on checks: aviary (breeding) birds and resting flying birds */
-export const getsCheckups = (b: Bird) => b.status === 'active' && (b.team === 'aviary' || b.team === 'resting');
+/** Birds that get hands-on checks: every bird still here, flying team included */
+export const getsCheckups = (b: Bird) => b.status === 'active';
 
 export function checkupEvery(s: CareSettings): number {
   return s.checkup_every_days && s.checkup_every_days > 0 ? s.checkup_every_days : DEFAULT_CHECKUP_DAYS;

@@ -45,7 +45,7 @@ export function Checkups() {
     <div className="checkups-page">
       <h1 className="page-title">Health checks</h1>
       <p className="muted">
-        Breeding, aviary and resting birds: caught up, weighed, condition scored and coped. Due every {Math.round(every / 30.4)} months.
+        Every bird: caught up, weighed, condition scored and coped. Due every {Math.round(every / 30.4)} months.
       </p>
       {error && <p className="warn">{error}</p>}
       {checkups == null ? (
